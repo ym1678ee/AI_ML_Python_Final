@@ -1,31 +1,3 @@
-"""
-Assignment 3 - 3D motion data: problem identification, post-processing, comparison (v2).
-
-Put this file in  scripts/  and run:
-    python scripts/p1_3_analysis_v2.py
-
-Input : data/raw_keypoints/*.npz
-Output: data/report_figs/<name>_*.png, data/report_figs/metrics.csv
-        data/processed/<name>_{raw,target,smooth_provided,smooth_calib}.{npy,csv}
-
-Four versions of each motion are compared:
-    RAW             : BlazePose world landmarks as extracted (hip-centered, no ground)
-    PROVIDED        : provided method (per-frame lowest foot = ground, clamp at 0)
-    SMOOTH+PROVIDED : [bonus 1] Savitzky-Golay smoothing, then the provided ground fix
-    SMOOTH+CALIB    : [bonus 2] smoothing + foot-bias-calibrated ground (this file's idea)
-
-Problem found in the provided method (walking video):
-    The estimated contact height of the left and right foot differs by several cm
-    (a constant bias). The provided method uses "the lower foot" as ground every
-    frame, so whenever the lower foot switches, the ground level jumps by that bias
-    and the whole body jumps with it (a staircase in hip height, extra jitter).
-Fix (SMOOTH+CALIB):
-    1) estimate each foot's own contact level (low percentile over the sequence)
-    2) remove the bias between the two feet before choosing the lower foot
-    3) lightly smooth the ground level over time
-    The remaining left/right error is split evenly (each foot is off by half the bias).
-Self-contained: does NOT import utils.viser_test.
-"""
 import os
 from glob import glob
 
@@ -43,12 +15,12 @@ FIG_DIR = os.path.join(ROOT, "data", "report_figs")
 os.makedirs(PROC_DIR, exist_ok=True)
 os.makedirs(FIG_DIR, exist_ok=True)
 
-# ----------------------------- settings (tune & report) ---------------------
-FPS = 24            # your Walk_01 video is 24 fps
-SG_WINDOW = 9       # smoothing window (frames, odd). 9 chosen from the 5/9/15 comparison
+# settings
+FPS = 24            
+SG_WINDOW = 9       
 SG_POLY = 3
-CONTACT_PCT = 10    # percentile of a foot's height used as its "contact level"
-GROUND_WIN = 9      # smoothing window for the ground level (frames, odd)
+CONTACT_PCT = 10    
+GROUND_WIN = 9      
 
 # BlazePose landmark ids
 L_SHOULDER, R_SHOULDER = 11, 12
@@ -57,11 +29,8 @@ L_HIP, R_HIP = 23, 24
 L_FOOT, R_FOOT = 31, 32
 
 
-# ----------------------------------------------------------------------------
 # Loading / export
-# ----------------------------------------------------------------------------
 def load_raw_keypoints(npz_path):
-    """(T, 33, 3) array, same logic as the provided scripts."""
     data = np.load(npz_path, allow_pickle=True)["data"]
     df = pd.DataFrame(data, columns=["frame", "landmark", "x", "y", "z", "visibility"])
     seq = []
@@ -80,17 +49,13 @@ def export_unity_csv(motion, path):
         .to_csv(path, index=False)
 
 
-# ----------------------------------------------------------------------------
 # Post-processing
-# ----------------------------------------------------------------------------
 def _odd_window(w, n, poly):
-    """Largest valid odd window <= w for a signal of length n (or None)."""
     w = min(w, n if n % 2 == 1 else n - 1)
     return w if w > poly else None
 
 
 def provided_height_correction(raw_seq):
-    """The provided method: per-frame ground = lowest foot, then clamp at 0."""
     seq = raw_seq.copy()
     ground = np.minimum(seq[:, L_FOOT, 1], seq[:, R_FOOT, 1])
     seq[:, :, 1] -= ground[:, None]
@@ -100,7 +65,6 @@ def provided_height_correction(raw_seq):
 
 
 def smooth_savgol(seq, window=SG_WINDOW, poly=SG_POLY):
-    """[bonus 1] Savitzky-Golay along time for every joint/axis."""
     w = _odd_window(window, len(seq), poly)
     if w is None:
         return seq.copy()
@@ -108,9 +72,6 @@ def smooth_savgol(seq, window=SG_WINDOW, poly=SG_POLY):
 
 
 def calibrated_ground_correction(seq_in, pct=CONTACT_PCT, ground_win=GROUND_WIN):
-    """[bonus 2] Ground level from the lower foot AFTER removing the constant
-    left/right contact-height bias, then smoothed over time. No clamping, so
-    real pelvis motion (crouch / fall) is kept. Returns (seq, info dict)."""
     seq = seq_in.copy()
     yL, yR = seq[:, L_FOOT, 1], seq[:, R_FOOT, 1]
     cL, cR = np.percentile(yL, pct), np.percentile(yR, pct)    # each foot's contact level
@@ -123,9 +84,7 @@ def calibrated_ground_correction(seq_in, pct=CONTACT_PCT, ground_win=GROUND_WIN)
     return seq, dict(bias_cm=100 * abs(cL - cR))
 
 
-# ----------------------------------------------------------------------------
 # Metrics
-# ----------------------------------------------------------------------------
 def jitter(seq):
     """Mean magnitude of acceleration (2nd difference) over all joints. Lower = smoother."""
     return float(np.linalg.norm(np.diff(seq, n=2, axis=0), axis=2).mean())
@@ -159,9 +118,7 @@ def all_metrics(seq, has_ground):
                 foot_penetration_cm=foot_penetration(seq, has_ground))
 
 
-# ----------------------------------------------------------------------------
 # Figures
-# ----------------------------------------------------------------------------
 def t_axis(n):
     return np.arange(n) / FPS
 
@@ -230,7 +187,6 @@ def plot_metrics(name, m):
     plt.close(fig)
 
 
-# ----------------------------------------------------------------------------
 def process(name, raw):
     prov, n_clamped = provided_height_correction(raw)
     smooth = smooth_savgol(raw)
